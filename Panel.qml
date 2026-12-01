@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Hisense VIDAA TV remote in the Omarchy bar.
@@ -19,8 +20,8 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color accent: Color.accent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color accent: Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   // Last good state. Never replaced by a malformed, oversized or expired
@@ -599,7 +600,7 @@ Panel {
           text: root.displayError === "pairing_required"
             ? "Pair first: scripts/vidaa.py pair --cert <cert.pem> --key <key.pem>"
             : root.codeText(root.displayError)
-          color: bar ? bar.urgent : Color.urgent
+          color: bar ? bar.urgent : Commons.Color.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
           wrapMode: Text.Wrap
