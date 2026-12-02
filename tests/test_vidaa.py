@@ -482,6 +482,34 @@ class RepairActivation(Paths):
                 self.assertEqual(fh.read(), self.old[name], name)
         self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".pair")], [])
 
+    def test_failed_restore_keeps_backup(self):
+        real_replace = os.replace
+        swap_calls = []
+        restore_calls = []
+
+        def interrupted(src, dst):
+            if os.path.dirname(dst) == self.root and os.path.basename(dst) in self.names:
+                if os.path.basename(os.path.dirname(src)).startswith(".pair-backup-"):
+                    restore_calls.append(os.path.basename(dst))
+                    if len(restore_calls) == 2:
+                        raise OSError(errno.EIO, "simulated restore failure")
+                else:
+                    swap_calls.append(os.path.basename(dst))
+                    if len(swap_calls) == 2:
+                        raise OSError(errno.EIO, "simulated interruption")
+            return real_replace(src, dst)
+
+        with self.assertRaises(OSError):
+            self.pair(interrupted)
+
+        backups = [name for name in os.listdir(self.root)
+                   if name.startswith(".pair-backup-")]
+        self.assertEqual(len(backups), 1)
+        # The first file was restored; the second one only exists in the
+        # backup, which must not be deleted when restoration fails.
+        with open(os.path.join(self.root, backups[0], "client.key"), "rb") as fh:
+            self.assertEqual(fh.read(), self.old["client.key"])
+
     def test_pair_guards_swap_from_termination_signal(self):
         original = signal.getsignal(signal.SIGTERM)
         real_replace = os.replace

@@ -1333,6 +1333,7 @@ def activate_profile(root: str, stage: str) -> None:
     saved = []
     installed = []
     previous = {}
+    complete = False
 
     def interrupted(signum, frame):
         raise Fail("config", "interrupted by signal %d" % signum)
@@ -1351,6 +1352,7 @@ def activate_profile(root: str, stage: str) -> None:
             os.chmod(staged, 0o600)
             os.replace(staged, live)
             installed.append(name)
+        complete = True
     except BaseException:
         # Restore the old profile first: replacing a saved file also removes
         # the staged copy that may have taken its place.
@@ -1360,11 +1362,16 @@ def activate_profile(root: str, stage: str) -> None:
         for name in installed:
             if name not in saved:
                 os.unlink(os.path.join(root, name))
+        complete = True
         raise
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-        shutil.rmtree(backup, ignore_errors=True)
+        # Only discard the backup once every original is back in place or
+        # the new profile is fully installed. A failed restore must leave
+        # the remaining originals available for recovery.
+        if complete:
+            shutil.rmtree(backup, ignore_errors=True)
 
 
 def cmd_pair(args) -> dict:
