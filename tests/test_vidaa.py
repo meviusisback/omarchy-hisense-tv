@@ -5,10 +5,12 @@ No network, no daemon, no real credentials. Fixtures live under $HOME because
 the path guards validate ancestors (a world-writable /tmp would fail them).
 """
 
+import errno
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import ssl
 import struct
@@ -16,6 +18,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -384,6 +387,139 @@ class NetFile(Paths):
     def test_valid_net_reads(self):
         self.write("net.json", json.dumps({"pin": "a" * 64, "anchor": "-----BEGIN CERTIFICATE-----\nX\n"}).encode())
         self.assertEqual(vidaa.load_net()["pin"], "a" * 64)
+
+
+class RepairActivation(Paths):
+    """Re-pairing must not leave a half-installed profile behind."""
+
+    names = ("client.pem", "client.key", "net.json", "config.json")
+
+    def setUp(self):
+        super().setUp()
+        self.root = vidaa.ensure_dir(vidaa.config_root())
+        self.old = {name: ("old-" + name).encode() for name in self.names}
+        self.old["config.json"] = json.dumps({"tvIp": "192.168.1.66"}).encode()
+        for name, data in self.old.items():
+            self.write(name, data)
+        self.cert = os.path.join(self.root, "source.pem")
+        self.key = os.path.join(self.root, "source.key")
+        for path, data in ((self.cert, b"-----BEGIN CERTIFICATE-----\nX\n"),
+                           (self.key, b"-----BEGIN PRIVATE KEY-----\nX\n")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+            os.chmod(path, 0o600)
+
+    def pair(self, replace=None):
+        class Context:
+            def wrap_socket(self, raw):
+                class Probe:
+                    def get_unverified_chain(self):
+                        return [b"ca", b"leaf"]
+
+                    def getpeercert(self, binary_form=False):
+                        return b"leaf"
+
+                    def close(self):
+                        pass
+                return Probe()
+
+        class Mqtt:
+            def __init__(self):
+                self.replies = 0
+
+            def subscribe(self, topics):
+                pass
+
+            def publish(self, topic, payload):
+                pass
+
+            def read(self, timeout):
+                self.replies += 1
+                if self.replies == 1:
+                    topic = "/remoteapp/mobile/x/ui_service/data/authentication"
+                    payload = '{"seen": true}'
+                else:
+                    topic = "/remoteapp/mobile/x/ui_service/data/authenticationcode"
+                    payload = '{"result": 1}'
+                body = struct.pack("!H", len(topic)) + topic.encode() + payload.encode()
+                return 3, body
+
+            def close(self):
+                pass
+
+        class Raw:
+            def close(self):
+                pass
+
+        args = SimpleNamespace(tv="192.168.1.77", cert=self.cert, key=self.key, yes=True)
+        with mock.patch.object(vidaa, "tls_context", return_value=Context()), \
+             mock.patch.object(vidaa.socket, "create_connection", return_value=Raw()), \
+             mock.patch.object(vidaa.ssl, "DER_cert_to_PEM_cert",
+                               return_value="-----BEGIN CERTIFICATE-----\nX\n"), \
+             mock.patch.object(vidaa, "mqtt_open", return_value=Mqtt()), \
+             mock.patch.object(vidaa, "stop_daemon"), \
+             mock.patch.dict(os.environ, {"VIDAA_PIN": "1234"}), \
+             mock.patch("getpass.getpass", side_effect=EOFError), \
+             mock.patch.object(vidaa.os, "replace", replace or os.replace):
+            return vidaa.cmd_pair(args)
+
+    def test_interrupted_pair_restores_previous_profile(self):
+        real_replace = os.replace
+        calls = []
+
+        def interrupted(src, dst):
+            if os.path.dirname(dst) == self.root and os.path.basename(dst) in self.names:
+                calls.append(os.path.basename(dst))
+                if len(calls) == 2:
+                    raise OSError(errno.EIO, "simulated interruption")
+            return real_replace(src, dst)
+
+        with self.assertRaises(OSError):
+            self.pair(interrupted)
+
+        for name in self.names:
+            with open(os.path.join(self.root, name), "rb") as fh:
+                self.assertEqual(fh.read(), self.old[name], name)
+        self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".pair")], [])
+
+    def test_pair_guards_swap_from_termination_signal(self):
+        original = signal.getsignal(signal.SIGTERM)
+        real_replace = os.replace
+        seen = {}
+
+        def watch(src, dst):
+            if os.path.dirname(dst) == self.root and os.path.basename(dst) in self.names:
+                seen.setdefault("handler", signal.getsignal(signal.SIGTERM))
+            return real_replace(src, dst)
+
+        try:
+            self.pair(watch)
+            self.assertTrue(callable(seen["handler"]))
+            self.assertEqual(signal.getsignal(signal.SIGTERM), original)
+        finally:
+            signal.signal(signal.SIGTERM, original)
+
+    def test_signal_during_swap_restores_previous_profile(self):
+        original = signal.getsignal(signal.SIGTERM)
+        real_replace = os.replace
+        calls = []
+
+        def interrupted(src, dst):
+            if os.path.dirname(dst) == self.root and os.path.basename(dst) in self.names:
+                calls.append(os.path.basename(dst))
+                handler = signal.getsignal(signal.SIGTERM)
+                if len(calls) == 2 and callable(handler):
+                    handler(signal.SIGTERM, None)
+            return real_replace(src, dst)
+
+        try:
+            with self.assertRaises(vidaa.Fail):
+                self.pair(interrupted)
+            for name in self.names:
+                with open(os.path.join(self.root, name), "rb") as fh:
+                    self.assertEqual(fh.read(), self.old[name], name)
+        finally:
+            signal.signal(signal.SIGTERM, original)
 
 
 class Config(Paths):

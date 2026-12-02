@@ -26,6 +26,8 @@ import json
 import os
 import select
 import selectors
+import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -1274,6 +1276,9 @@ def cli_verb(verb: str, extra: dict | None = None) -> dict:
 # pairing / discovery
 # --------------------------------------------------------------------------
 
+PAIR_PROFILE_FILES = ("client.pem", "client.key", "net.json", "config.json")
+
+
 def import_material(path: str, target: str) -> None:
     if not os.path.isabs(path):
         raise Fail("cert_invalid", "absolute path required")
@@ -1313,6 +1318,53 @@ def stop_daemon(timeout: float = 12.0) -> None:
             os.close(fd)
             time.sleep(0.1)
     raise Fail("busy", "daemon did not stop")
+
+
+def activate_profile(root: str, stage: str) -> None:
+    """Install a staged pairing profile as one transaction.
+
+    The live files are moved into a private backup directory before the staged
+    copies take their place. A failure anywhere in the swap restores every
+    previous file, so an interrupted re-pair cannot leave a mixed profile.
+    Termination signals are treated as failures while the swap is in progress.
+    """
+    backup = tempfile.mkdtemp(prefix=".pair-backup-", dir=root)
+    os.chmod(backup, 0o700)
+    saved = []
+    installed = []
+    previous = {}
+
+    def interrupted(signum, frame):
+        raise Fail("config", "interrupted by signal %d" % signum)
+
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, interrupted)
+        for name in PAIR_PROFILE_FILES:
+            live = os.path.join(root, name)
+            staged = os.path.join(stage, name)
+            try:
+                os.replace(live, os.path.join(backup, name))
+                saved.append(name)
+            except FileNotFoundError:
+                pass
+            os.chmod(staged, 0o600)
+            os.replace(staged, live)
+            installed.append(name)
+    except BaseException:
+        # Restore the old profile first: replacing a saved file also removes
+        # the staged copy that may have taken its place.
+        for name in saved:
+            os.replace(os.path.join(backup, name), os.path.join(root, name))
+        # Files that had no previous version must not survive a failed swap.
+        for name in installed:
+            if name not in saved:
+                os.unlink(os.path.join(root, name))
+        raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def cmd_pair(args) -> dict:
@@ -1420,15 +1472,12 @@ def cmd_pair(args) -> dict:
                    {"tvIp": ip, "clientId": cid,
                     "pairedAt": time.strftime("%Y-%m-%dT%H:%M:%S")})
         stop_daemon()
-        for name in ("client.pem", "client.key", "net.json", "config.json"):
-            os.replace(os.path.join(stage, name), os.path.join(root, name))
-            os.chmod(os.path.join(root, name), 0o600)
+        activate_profile(root, stage)
         print("Paired with %s (%s)" % (ip, cid))
         return {"ok": True, "tvIp": ip}
     finally:
         if mqtt:
             mqtt.close()
-        import shutil
         shutil.rmtree(stage, ignore_errors=True)
 
 
