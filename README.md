@@ -119,6 +119,33 @@ Files:
 | `tv_unreachable` | TV off the network or wrong IP | `discover` / `set-tv` |
 | `bad_request` | unknown key/source/app id | use the values from `status` |
 
+## Removal
+
+```bash
+# Stop the per-user daemon first, so nothing is left holding the socket.
+/usr/bin/python3 ~/.config/omarchy/plugins/meviusisback.hisense-tv/scripts/vidaa.py stop
+
+omarchy plugin remove meviusisback.hisense-tv
+```
+
+The plugin keeps its state outside the plugin directory, so removing the folder
+does not touch it. Delete what you no longer want:
+
+| Path | Contents |
+|---|---|
+| `~/.config/omarchy/hisense-tv/` | client certificate pair, TV IP, pinned TV fingerprint |
+| `~/.local/state/omarchy/hisense-tv/` | last state document |
+| `$XDG_RUNTIME_DIR/omarchy-hisense-tv/` | lock, socket, daemon status (cleared on logout) |
+
+```bash
+rm -rf ~/.config/omarchy/hisense-tv ~/.local/state/omarchy/hisense-tv
+```
+
+Nothing is written to your filesystem outside the paths above. The TV stores
+only the fixed client id it authorized during pairing; that authorization is
+dropped when the TV's pairing list is reset, and the plugin then reports
+`pairing_required` until you pair again.
+
 ## Not supported
 
 - Power-on over Wi-Fi **without** standby networking: the TV must keep Wi-Fi
