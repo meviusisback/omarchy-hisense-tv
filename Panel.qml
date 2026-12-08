@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "ActiveMark.js" as ActiveMark
 
 // Hisense VIDAA TV remote in the Omarchy bar.
 // Backend: scripts/vidaa.py — one singleton MQTT daemon owned by the CLI, a
@@ -20,8 +21,33 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
+  // Theme text colour. It belongs to the popup, which draws on its own card.
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
+  // The bar slot's ink and the surface it sits on. barInk is the shell's own
+  // bar colour (Ui/WidgetButton.qml:12 takes bar.barForeground for every stock
+  // widget), adapted to whatever is behind the bar; the theme foreground above
+  // is light-on-light on a light bar and vanishes there.
+  readonly property color barInk: bar ? bar.barForeground : Commons.Color.foreground
+  // What the slot is drawn on, as far as the facade can tell: only an opaque bar
+  // has a surface the plugin can name. The gate below is a clear bar's tell and
+  // nothing else: `transparent` is set only for `background: "none"`
+  // (plugins/bar/Bar.qml:841), or a configuration sets the fill below full alpha,
+  // and both leave a wallpaper this plugin cannot see, so this stays transparent
+  // there and the mark keeps the ink. A glassy bar is the blind spot: the shell
+  // keeps it opaque (Bar.qml:841-845), its theme fill is taken as the surface, and
+  // the tint can still be wrong over the wallpaper behind the glass. Both halves
+  // are the reference implementation, ente-auth 062144b: this line
+  // (BarWidget.qml:37-38) and the alpha gate in ActiveMark.js:48.
+  readonly property color barSurface:
+    bar && !bar.transparent && bar.background.a >= 0.99 ? bar.background : "transparent"
+  // Shown mark: the accent's hue, walked toward the bar ink until it holds its
+  // floor on the surface it lands on (ActiveMark.js). The accent alone is chosen
+  // against the theme background, not the bar: 4.34:1 on catppuccin-latte,
+  // 1.83:1 over a pale wallpaper under a clear bar, where the shown widget is
+  // the one that disappears.
+  readonly property color activeInk: ActiveMark.derive(root.accent, root.barInk, root.barSurface)
+  readonly property bool barActive: root.tvOn && root.fresh
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   // Last good state. Never replaced by a malformed, oversized or expired
@@ -306,9 +332,9 @@ Panel {
     bar: root.bar
     text: root.barText()
     tooltipText: "Hisense TV: " + root.subtitle
-    active: root.tvOn && root.fresh
+    active: root.barActive
     useActiveColor: true
-    activeColor: root.accent
+    activeColor: root.activeInk
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.run(["status"])
       else root.toggle()
@@ -316,6 +342,39 @@ Panel {
     onWheelMoved: function(delta) {
       if (!root.tvOn) return
       root.queueVolume(delta > 0 ? 1 : -1)
+    }
+  }
+
+  // The bar's own open-panel mark (plugins/bar/Bar.qml:3344-3371): a rounded
+  // dash on the slot's inner edge, the vocabulary the bar already uses for a
+  // module that is up. Same geometry, drawn in the derived mark colour — and it
+  // is a shape, so "TV on" still reads where the tint has fallen back to the bar
+  // ink on a clear bar. On a glassy bar the shape shares the tint's blind spot.
+  Rectangle {
+    id: openMark
+
+    readonly property int inset: Style.space(2)
+
+    visible: opacity > 0
+    opacity: root.barActive ? 0.9 : 0
+    color: root.activeInk
+    radius: Math.min(width, height) / 2
+    width: root.bar && root.bar.vertical
+      ? Style.space(2)
+      : Math.max(Style.space(10), Math.round(root.width * 0.55))
+    height: root.bar && root.bar.vertical
+      ? Math.max(Style.space(10), Math.round(root.height * 0.55))
+      : Style.space(2)
+    x: root.bar && root.bar.vertical
+      ? (root.bar.position === "left" ? parent.width - width - inset : inset)
+      : Math.floor((parent.width - width) / 2)
+    y: root.bar && root.bar.vertical
+      ? Math.floor((parent.height - height) / 2)
+      : (root.bar && root.bar.position === "top" ? parent.height - height - inset : inset)
+    z: 50
+
+    Behavior on opacity {
+      NumberAnimation { duration: Style.duration(120) }
     }
   }
 

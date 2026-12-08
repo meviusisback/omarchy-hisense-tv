@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "meviusisback.hisense-tv",
   "name": "Hisense TV",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "meviusisback",
   "license": "MIT",
   "repository": "https://github.com/meviusisback/omarchy-hisense-tv",

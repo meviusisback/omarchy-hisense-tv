@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 PLUGIN_ID = "meviusisback.hisense-tv"
 
 TV_PORT = 36669
